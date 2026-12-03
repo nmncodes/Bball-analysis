@@ -12,7 +12,7 @@ class BallAquisitionDetector:
     box with containment ratios of the ball within a player's bounding box.
     """
 
-    def __init__(self):
+    def __init__(self, possession_threshold=50, min_frames=10, containment_threshold=0.8):
         """
         Initialize the BallAquisitionDetector with default thresholds.
 
@@ -24,9 +24,9 @@ class BallAquisitionDetector:
             containment_threshold (float): Containment ratio above which a player
                 is considered to hold the ball without requiring distance checking.
         """
-        self.possession_threshold = 50
-        self.min_frames = 11
-        self.containment_threshold = 0.8
+        self.possession_threshold = possession_threshold
+        self.min_frames = min_frames
+        self.containment_threshold = containment_threshold
         
     def get_key_basketball_player_assignment_points(self, player_bbox,ball_center):
         """
@@ -152,9 +152,9 @@ class BallAquisitionDetector:
             else:
                 regular_distance_players.append((player_id, min_distance))
 
-        # First priority: players with high containment
+        # First priority: players with high containment (pick closest if multiple overlap)
         if high_containment_players:
-            best_candidate = max(high_containment_players, key=lambda x: x[1])
+            best_candidate = min(high_containment_players, key=lambda x: x[1])
             return best_candidate[0]
             
         # Second priority: players within distance threshold
@@ -187,16 +187,18 @@ class BallAquisitionDetector:
         num_frames = len(ball_tracks)
         possession_list = [-1] * num_frames
         consecutive_possession_count = {}
+        missing_ball_frames = 0
         
         for frame_num in range(num_frames):
             ball_info = ball_tracks[frame_num].get(1, {})
-            if not ball_info:
-                continue
-                
-            ball_bbox = ball_info.get('bbox', [])
+            ball_bbox = ball_info.get('bbox', []) if ball_info else []
             if not ball_bbox:
+                missing_ball_frames += 1
+                if missing_ball_frames > 3:
+                    consecutive_possession_count = {}
                 continue
-                
+
+            missing_ball_frames = 0
             ball_center = get_center_of_bbox(ball_bbox)
             
             best_player_id = self.find_best_candidate_for_possession(

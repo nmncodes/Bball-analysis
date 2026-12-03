@@ -119,22 +119,25 @@ class BallTracker:
 
         return ball_positions
 
-    def interpolate_ball_positions(self,ball_positions):
+    def interpolate_ball_positions(self, ball_positions, max_gap=10):
         """
-        Interpolate missing ball positions to create smooth tracking results.
+        Interpolate short missing-ball gaps without hallucinating trajectories
+        across long camera cuts or undetected sequences.
 
         Args:
             ball_positions (list): List of ball positions with potential gaps.
+            max_gap (int): Maximum consecutive missing frames to interpolate.
 
         Returns:
-            list: List of ball positions with interpolated values filling the gaps.
+            list: List of ball positions with short gaps filled; long gaps stay empty.
         """
-        ball_positions = [x.get(1,{}).get('bbox',[]) for x in ball_positions]
-        df_ball_positions = pd.DataFrame(ball_positions,columns=['x1','y1','x2','y2'])
+        ball_positions = [x.get(1, {}).get('bbox', []) for x in ball_positions]
+        df_ball_positions = pd.DataFrame(ball_positions, columns=['x1', 'y1', 'x2', 'y2'])
 
-        # Interpolate missing values
-        df_ball_positions = df_ball_positions.interpolate()
-        df_ball_positions = df_ball_positions.bfill()
+        # Only interpolate short internal gaps; never extrapolate or bridge long cuts.
+        df_ball_positions = df_ball_positions.interpolate(limit=max_gap, limit_area='inside')
 
-        ball_positions = [{1: {"bbox":x}} for x in df_ball_positions.to_numpy().tolist()]
-        return ball_positions
+        return [
+            {} if np.isnan(x[0]) else {1: {"bbox": x}}
+            for x in df_ball_positions.to_numpy().tolist()
+        ]
