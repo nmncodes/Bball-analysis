@@ -7,6 +7,7 @@ from court_keypoint_detector import CourtKeypointDetector
 from ball_aquisition import BallAquisitionDetector
 from pass_and_interception_detector import PassAndInterceptionDetector
 from shot_detector import ShotDetector
+from scoreboard_reader import ScoreboardReader
 from tactical_view_converter import TacticalViewConverter
 from speed_and_distance_calculator import SpeedAndDistanceCalculator
 from drawers import (
@@ -40,6 +41,8 @@ def parse_args():
                         help='Jersey description for Team 1')
     parser.add_argument('--team2', type=str, default='dark blue shirt',
                         help='Jersey description for Team 2')
+    parser.add_argument('--team_method', type=str, choices=['kmeans', 'clip'], default='kmeans',
+                        help='Team assignment method: fast HSV/LAB K-Means (default) or Fashion-CLIP')
     parser.add_argument('--court_type', type=str, choices=['fiba', 'nba'], default='fiba',
                         help='Court standard for 3-point line distance')
     parser.add_argument('--with_speed', action='store_true',
@@ -50,6 +53,8 @@ def parse_args():
                         help='Skip court keypoints and 2D tactical map for faster pass/steal runs')
     parser.add_argument('--no_shots', action='store_true',
                         help='Skip shot and 3-pointer detection')
+    parser.add_argument('--no_scoreboard_ocr', action='store_true',
+                        help='Disable scoreboard OCR shot cross-verification')
     return parser.parse_args()
 
 
@@ -66,9 +71,10 @@ def print_summary(passes, interceptions, shots):
         for idx, s in enumerate(shots, 1):
             kind = "3PT" if s["is_three"] else "2PT"
             outcome = "MADE" if s["made"] else "MISS"
+            tag = f" [{s['verified_by']}]" if s.get("verified_by") else ""
             print(
                 f"Shot #{idx} @ frame {s['frame']}: Team {s['team']} "
-                f"(player {s['shooter_id']}) {kind} {outcome}"
+                f"(player {s['shooter_id']}) {kind} {outcome}{tag}"
             )
     else:
         print("Shots detected: 0")
@@ -84,20 +90,31 @@ def main():
     player_tracker = PlayerTracker(PLAYER_DETECTOR_PATH)
     ball_tracker = BallTracker(BALL_DETECTOR_PATH)
 
-    # Run Player + Hoop Detection (uses stubs if present)
+    # Run Player + Hoop + Scoreboard Detection (uses stubs if present)
     player_stub = os.path.join(args.stub_path, 'player_track_stubs.pkl')
     hoop_stub = os.path.join(args.stub_path, 'hoop_track_stubs.pkl')
+    scoreboard_stub = os.path.join(args.stub_path, 'scoreboard_track_stubs.pkl')
     if args.no_shots:
         player_tracks = player_tracker.get_object_tracks(
             video_frames, read_from_stub=True, stub_path=player_stub
         )
         hoop_tracks = [{} for _ in video_frames]
-    else:
+        scoreboard_tracks = [{} for _ in video_frames]
+    elif args.no_scoreboard_ocr:
         player_tracks, hoop_tracks = player_tracker.get_player_and_hoop_tracks(
             video_frames,
             read_from_stub=True,
             player_stub_path=player_stub,
             hoop_stub_path=hoop_stub,
+        )
+        scoreboard_tracks = [{} for _ in video_frames]
+    else:
+        player_tracks, hoop_tracks, scoreboard_tracks = player_tracker.get_player_and_hoop_tracks(
+            video_frames,
+            read_from_stub=True,
+            player_stub_path=player_stub,
+            hoop_stub_path=hoop_stub,
+            scoreboard_stub_path=scoreboard_stub,
         )
 
     # Run Ball Detection + Cleaning + Short-Gap Interpolation
@@ -113,6 +130,7 @@ def main():
     team_assigner = TeamAssigner(
         team_1_class_name=args.team1,
         team_2_class_name=args.team2,
+        method=args.team_method,
     )
     player_assignment = team_assigner.get_player_teams_across_frames(
         video_frames,
@@ -143,7 +161,7 @@ def main():
             court_keypoints_per_frame, player_tracks
         )
 
-    # Shot & 3-Pointer Detection
+    # Shot & 3-Pointer Detection + Scoreboard OCR Cross-Verification
     shots = []
     if not args.no_shots:
         shot_detector = ShotDetector(
@@ -160,6 +178,20 @@ def main():
             player_assignment,
             tactical_player_positions=tactical_player_positions,
         )
+        if not args.no_scoreboard_ocr:
+            scoreboard_reader = ScoreboardReader()
+            frame_scores = scoreboard_reader.read_scores_across_frames(
+                video_frames,
+                scoreboard_tracks,
+                read_from_stub=True,
+                stub_path=os.path.join(args.stub_path, 'scoreboard_scores_stub.pkl'),
+            )
+            shots = scoreboard_reader.reconcile_shots_with_scoreboard(
+                shots,
+                frame_scores,
+                ball_acquisition=ball_aquisition,
+                player_assignment=player_assignment,
+            )
 
     # Detect Passes and Interceptions (filtering dead-ball gaps, swaps, and post-shot rebounds)
     pass_and_interception_detector = PassAndInterceptionDetector()

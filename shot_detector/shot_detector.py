@@ -183,13 +183,29 @@ class ShotDetector:
                 h2w = max(1.0, h2x2 - h2x1)
                 h2h = max(1.0, h2y2 - h2y1)
 
-                aligned_x = (h2x1 - 0.7 * h2w) <= b2x <= (h2x2 + 0.7 * h2w)
+                aligned_x = (h2x1 - 0.45 * h2w) <= b2x <= (h2x2 + 0.45 * h2w)
                 below_net = b2y > (h2y2 + 0.1 * h2h)
                 moved_down = (b2y - by) > (0.6 * h2h)
 
                 if aligned_x and below_net and moved_down:
-                    made = True
-                    event_frame = f2
+                    # Rim bounce-back guard: if ball rises back above rim 2-10 frames later, it was a miss
+                    bounced_back = False
+                    bounce_end = min(num_frames, f2 + 11)
+                    for f3 in range(f2 + 2, bounce_end):
+                        b3_bbox = ball_tracks[f3].get(1, {}).get("bbox")
+                        h3_bbox = filled_hoops[f3].get(1, {}).get("bbox") or h2_bbox
+                        if not b3_bbox:
+                            continue
+                        _, b3y = get_center_of_bbox(b3_bbox)
+                        _, h3y1, _, h3y2 = h3_bbox
+                        h3h = max(1.0, h3y2 - h3y1)
+                        if b3y <= (h3y1 + 0.35 * h3h):
+                            bounced_back = True
+                            break
+
+                    if not bounced_back:
+                        made = True
+                        event_frame = f2
                     break
 
             # Require either made basket or clear close-to-rim bounce to count as a missed shot
